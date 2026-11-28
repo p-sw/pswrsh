@@ -74,4 +74,4 @@ pnpm test:node   # 게이트웨이, MCP, 에이전트 권한, 서버 볼트, 라
 pnpm test:e2e    # Playwright. pnpm dev를 직접 띄운다
 ```
 
-e2e는 3000/3101을 쓴다. 이미 서비스가 그 포트를 쓰면 `PSWRSH_TEST_PORT`, `PSWRSH_TEST_GATEWAY_PORT`로 바꾼다. 마지막 테스트가 디스크와 로그에 평문 비밀이 남지 않았는지 훑으므로 트레이스, 비디오, 스크린샷은 꺼 둔다. 두 묶음 모두 push와 PR마다 GitHub Actions(`.github/workflows/test.yml`)에서 돈다.
+e2e는 3000/3101을 쓴다. 이미 서비스가 그 포트를 쓰면 `PSWRSH_TEST_PORT`, `PSWRSH_TEST_GATEWAY_PORT`로 바꾼다. 마지막 테스트가 디스크와 로그에 평문 비밀이 남지 않았는지 훑으므로 트레이스, 비디오, 스크린샷은 꺼 둔다. 테스트마다 새 계정과 자기 더미 SSH 서버를 쓰므로 병렬로 돈다. 워커 수는 기본이 CPU의 절반이고 `PSWRSH_TEST_WORKERS`로 바꾼다. 평문 스캔은 다른 테스트가 모두 끝난 뒤에 돈다. `PSWRSH_TEST_APP=start`면 `pnpm build` 결과를 `pnpm start`로 띄워 같은 테스트를 돌린다. 두 묶음 모두 push와 PR마다 GitHub Actions(`.github/workflows/test.yml`)에서 돈다. CI의 e2e는 프로덕션 빌드와 워커 6개로 돈다.

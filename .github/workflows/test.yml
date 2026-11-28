@@ -27,7 +27,7 @@ jobs:
   e2e:
     name: e2e (Playwright)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -37,9 +37,17 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
+      # The production build serves pages without dev-mode compiles, which keeps the
+      # parallel workers from waiting on each other. pnpm dev stays the local default.
+      - run: pnpm build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
       - run: pnpm test:e2e
         env:
           NEXT_TELEMETRY_DISABLED: "1"
+          PSWRSH_TEST_APP: start
+          # The runner has 4 cores; the cases mostly wait on the app and the dummy SSH servers.
+          PSWRSH_TEST_WORKERS: "6"
       # Traces, videos and screenshots are off (they would hold the fake secrets), so only the
       # JSON report and the app log are kept, and only when the run fails.
       - if: failure()
