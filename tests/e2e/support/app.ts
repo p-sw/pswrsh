@@ -33,6 +33,9 @@ export const mobileNav = (page: Page) => page.getByRole("navigation", { name: "�
 export async function clickNav(page: Page, label: "호스트" | "연결" | "키" | "설정") {
   await page.evaluate(() => document.querySelectorAll("nextjs-portal").forEach((element) => element.remove()));
   await mobileNav(page).getByRole("link", { name: label, exact: true }).click();
+  // Next keeps the page it left mounted but hidden, nav included. Until the new page shows,
+  // the next click can land on the old page's link and wait for it to become visible forever.
+  await expect(mobileNav(page).locator('[aria-current="page"]')).toHaveText([label]);
 }
 
 /**
