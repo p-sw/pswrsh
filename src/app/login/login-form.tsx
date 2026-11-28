@@ -23,6 +23,12 @@ const ERRORS: Record<string, string> = {
   passkey_failed: "패스키를 확인하지 못했습니다.",
 };
 
+/** Where to go after login: the ?next= page when it is a path on this site, else the terminal. */
+function nextPath() {
+  const next = new URLSearchParams(window.location.search).get("next");
+  return next && next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") ? next : "/";
+}
+
 const METHOD_LABELS: Record<Method, string> = { totp: "인증 앱", email: "이메일 코드" };
 
 export function LoginForm() {
@@ -46,7 +52,7 @@ export function LoginForm() {
     }
     const next = result.data.secondFactor as SecondStep | undefined;
     if (!next) {
-      window.location.href = "/";
+      window.location.href = nextPath();
       return;
     }
     setPassword("");
@@ -70,7 +76,7 @@ export function LoginForm() {
       }
       const result = await postJson("/api/passkeys/login/verify", { response });
       if (!result.ok) return setError(ERRORS[result.error ?? ""] ?? "패스키를 확인하지 못했습니다.");
-      window.location.href = "/";
+      window.location.href = nextPath();
     } finally {
       setBusy(false);
     }
@@ -94,7 +100,7 @@ export function LoginForm() {
     const result = await postJson("/api/login/second-factor", { ticket: second.ticket, method, code });
     setBusy(false);
     if (result.ok) {
-      window.location.href = "/";
+      window.location.href = nextPath();
       return;
     }
     setCode("");

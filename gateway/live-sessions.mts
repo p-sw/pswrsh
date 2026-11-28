@@ -1,11 +1,15 @@
 // SSH sessions owned by the gateway. A dropped WebSocket does not close SSH.
 // The private key is never stored here. Restarting the process drops every session.
+import { createHash } from "node:crypto";
 import { WebSocket } from "ws";
 import { db } from "../src/server/db.ts";
 
 export const SESSION_LIMIT = 20;
 export const NAME_MAX = 80;
 const SCROLLBACK_LIMIT = 256 * 1024;
+
+/** Set on a connection an AI agent opened through /mcp. */
+export type AgentInfo = { grantId: string; grantName: string; host: string; command: string };
 
 export type ListedSession = {
   id: string;
@@ -19,6 +23,8 @@ export type ListedSession = {
   lastInputAt: string;
   /** When the keep-alive closes this detached connection. Null while a device is attached. */
   expiresAt: string | null;
+  /** The agent that runs this connection, or null for one a person opened. */
+  agent: { grantId: string; grantName: string; command: string } | null;
 };
 
 export type LiveSession = {
@@ -35,6 +41,7 @@ export type LiveSession = {
   idleAt: number | null;
   scrollback: Buffer[];
   scrollbackBytes: number;
+  agent: AgentInfo | null;
   write: (data: Buffer) => void;
   resize: (cols: number, rows: number) => void;
   ack: (socket: WebSocket, bytes: number) => void;
@@ -164,7 +171,28 @@ export function listSessions(accountId: number): ListedSession[] {
       startedAt: new Date(session.startedAt).toISOString(),
       lastInputAt: new Date(session.lastInputAt).toISOString(),
       expiresAt: viewers === 0 && session.idleAt !== null ? new Date(session.idleAt).toISOString() : null,
+      agent: session.agent ? { grantId: session.agent.grantId, grantName: session.agent.grantName, command: session.agent.command } : null,
     });
   }
   return list;
+}
+
+/** Running connections of one agent grant. */
+export function grantSessions(grantId: string) {
+  return [...sessions.values()].filter((session) => session.agent?.grantId === grantId);
+}
+
+/** Every agent connection, for the sweep that ends those whose grant was revoked. */
+export function agentSessions() {
+  return [...sessions.values()].filter((session) => session.agent !== null);
+}
+
+/** OpenSSH-style SHA256 fingerprint of a host key blob, with its algorithm name. */
+export function fingerprintOf(key: Buffer): { algorithm: string; fingerprint: string } {
+  const nameLength = key.readUInt32BE(0);
+  const digest = createHash("sha256").update(key).digest("base64").replace(/=+$/, "");
+  return {
+    algorithm: key.subarray(4, 4 + nameLength).toString("ascii"),
+    fingerprint: `SHA256:${digest}`,
+  };
 }

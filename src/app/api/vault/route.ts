@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { currentUser, fail, ok, readJson } from "@/server/http.ts";
+import { revokeAllGrants } from "@/server/agents.ts";
 import { deleteVaultRow, parseSealedVault, readVaultRow, writeVaultRow } from "@/server/vault.ts";
 
 /** The account's sealed vault. Every browser this account logs in to reads the same one. */
@@ -29,5 +30,7 @@ export async function DELETE(request: NextRequest) {
   const user = currentUser(request);
   if (!user) return fail(401, "login_required");
   deleteVaultRow(user.id);
+  // Wiping the vault is the "start over" button: agents granted from it stop too.
+  revokeAllGrants(user.id, "vault_wiped");
   return ok();
 }

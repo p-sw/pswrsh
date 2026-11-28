@@ -78,6 +78,72 @@ CREATE TABLE IF NOT EXISTS vaults (
   revision INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+-- What one AI agent may do over SSH (src/server/agents.ts). key_box is the grant's own SSH
+-- private key sealed under a random key that only the agent's tokens can unwrap.
+CREATE TABLE IF NOT EXISTS agent_grants (
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  client_id TEXT,
+  client_name TEXT,
+  hosts TEXT NOT NULL,
+  public_key TEXT NOT NULL,
+  key_box TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  last_used_at INTEGER,
+  revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS agent_grants_user ON agent_grants(user_id);
+-- OAuth clients from dynamic registration. Public clients only (PKCE, no secret).
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  redirect_uris TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash TEXT PRIMARY KEY,
+  grant_id TEXT NOT NULL REFERENCES agent_grants(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  dek_box TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+-- Access, refresh and personal tokens. Only the SHA-256 of a token is stored; dek_box is
+-- the grant key wrapped under a key derived from the token itself.
+CREATE TABLE IF NOT EXISTS agent_tokens (
+  token_hash TEXT PRIMARY KEY,
+  grant_id TEXT NOT NULL REFERENCES agent_grants(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  dek_box TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS agent_tokens_grant ON agent_tokens(grant_id);
+-- Append-only record of what agents did. Each row carries the hash of the one before it.
+CREATE TABLE IF NOT EXISTS agent_audit (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  grant_id TEXT,
+  grant_name TEXT,
+  at INTEGER NOT NULL,
+  event TEXT NOT NULL,
+  ip TEXT,
+  host TEXT,
+  command TEXT,
+  outcome TEXT,
+  exit_code INTEGER,
+  duration_ms INTEGER,
+  out_bytes INTEGER,
+  prev_hash TEXT NOT NULL,
+  hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_audit_user ON agent_audit(user_id, id);
 `;
 
 /** Columns added to users after the first release. Existing databases get them on open. */

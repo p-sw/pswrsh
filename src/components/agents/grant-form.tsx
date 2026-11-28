@@ -1,0 +1,248 @@
+"use client";
+// What an agent may do, chosen from the open vault. The grant gets its own new SSH key,
+// made here; the vault's keys and passwords are never sent. Each host carries the host key
+// the user already accepted, so the agent can never accept one itself.
+
+import { type FormEvent, useMemo, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { generateSshKey } from "@/lib/ssh-key";
+import { knownHostKey, type VaultData } from "@/lib/vault";
+
+export type GrantHostInput = {
+  id: string;
+  name: string;
+  hostname: string;
+  port: number;
+  username: string;
+  algorithm: string;
+  fingerprint: string;
+};
+
+export type GrantRequest = {
+  name: string;
+  days: number;
+  hosts: GrantHostInput[];
+  publicKey: string;
+  privateKey: string;
+  password: string;
+  totp?: string;
+};
+
+export const GRANT_ERRORS: Record<string, string> = {
+  bad_password: "계정 비밀번호가 맞지 않습니다.",
+  too_many_attempts: "시도가 너무 많습니다. 1분 뒤 다시 하세요.",
+  totp_required: "인증 앱 코드를 입력하세요.",
+  code_invalid: "인증 앱 코드가 맞지 않습니다.",
+  bad_name: "이름은 1~80자로 적어 주세요.",
+  bad_days: "기간은 1~90일입니다.",
+  bad_hosts: "호스트를 하나 이상 고르세요. 호스트 이름은 서로 달라야 합니다.",
+  bad_key: "에이전트 키를 만들지 못했습니다.",
+  unknown_client: "알 수 없는 에이전트입니다. 에이전트에서 다시 연결하세요.",
+  bad_redirect_uri: "에이전트가 등록하지 않은 주소로 돌아가려고 합니다.",
+  invalid_request: "에이전트의 요청이 올바르지 않습니다.",
+  invalid_target: "에이전트가 다른 서버용 권한을 요청했습니다.",
+  invalid_scope: "에이전트가 지원하지 않는 권한을 요청했습니다.",
+  unsupported_response_type: "에이전트의 요청이 올바르지 않습니다.",
+  bad_origin: "이 페이지에서만 승인할 수 있습니다.",
+  network: "서버에 연결하지 못했습니다.",
+};
+
+export function grantError(code: string | undefined) {
+  return GRANT_ERRORS[code ?? ""] ?? "요청을 처리하지 못했습니다.";
+}
+
+const DAY_CHOICES = [1, 7, 30, 90];
+
+type Props = {
+  data: VaultData;
+  defaultName: string;
+  needsTotp: boolean;
+  submitLabel: string;
+  onSubmit: (request: GrantRequest) => Promise<string | null>;
+  onCancel?: () => void;
+  cancelLabel?: string;
+};
+
+export function GrantForm({ data, defaultName, needsTotp, submitLabel, onSubmit, onCancel, cancelLabel }: Props) {
+  const [name, setName] = useState(defaultName);
+  const [days, setDays] = useState(30);
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [password, setPassword] = useState("");
+  const [totp, setTotp] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const hosts = useMemo(
+    () =>
+      data.hosts.map((host) => ({
+        host,
+        known: data.knownHosts[knownHostKey(host.hostname, host.port)] ?? null,
+      })),
+    [data],
+  );
+
+  function toggle(id: string) {
+    setChosen((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    const picked = hosts.filter(({ host, known }) => chosen.has(host.id) && known);
+    if (picked.length === 0) return setError("호스트를 하나 이상 고르세요.");
+    const names = new Set(picked.map(({ host }) => host.name));
+    if (names.size !== picked.length) return setError("고른 호스트 중 이름이 같은 것이 있습니다. 호스트 이름을 바꾸세요.");
+    if (!name.trim()) return setError("이름을 적어 주세요.");
+    if (!password) return setError("계정 비밀번호를 입력하세요.");
+    if (needsTotp && !totp.trim()) return setError("인증 앱 코드를 입력하세요.");
+    setBusy(true);
+    try {
+      const key = await generateSshKey(`pswrsh-agent:${name.trim().replace(/\s+/g, "-").slice(0, 40)}`);
+      const failure = await onSubmit({
+        name: name.trim(),
+        days,
+        hosts: picked.map(({ host, known }) => ({
+          id: host.id,
+          name: host.name,
+          hostname: host.hostname,
+          port: host.port,
+          username: host.username,
+          algorithm: known!.algorithm,
+          fingerprint: known!.fingerprint,
+        })),
+        publicKey: key.publicKey,
+        privateKey: key.privateKey,
+        password,
+        ...(needsTotp ? { totp: totp.trim() } : {}),
+      });
+      if (failure) {
+        setError(failure);
+        setPassword("");
+        setTotp("");
+      }
+    } catch {
+      setError("에이전트 키를 만들지 못했습니다.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-5">
+      <div className="flex flex-col gap-2">
+        <Label htmlFor="grant-name">이름</Label>
+        <Input id="grant-name" value={name} maxLength={80} onChange={(event) => setName(event.target.value)} className="h-11" />
+      </div>
+
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-1 text-sm font-medium">허용할 호스트</legend>
+        {hosts.length === 0 && <p className="text-sm text-muted-foreground">볼트에 호스트가 없습니다. 먼저 호스트를 추가하세요.</p>}
+        {hosts.map(({ host, known }) => (
+          <label
+            key={host.id}
+            className={"flex items-start gap-3 rounded-lg border p-3 " + (known ? "cursor-pointer" : "opacity-60")}
+          >
+            <input
+              type="checkbox"
+              className="mt-1 size-4"
+              checked={chosen.has(host.id)}
+              disabled={!known}
+              onChange={() => toggle(host.id)}
+              aria-label={host.name}
+            />
+            <span className="min-w-0">
+              <span className="block truncate font-medium">{host.name}</span>
+              <span className="block truncate text-sm text-muted-foreground">
+                {host.username}@{host.hostname}:{host.port}
+              </span>
+              <span className="block truncate font-mono text-xs text-muted-foreground">
+                {known ? known.fingerprint : "호스트 키를 아직 수락하지 않았습니다. 먼저 한 번 접속하세요."}
+              </span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-1 text-sm font-medium">기간</legend>
+        <div role="radiogroup" className="grid grid-cols-4 gap-2">
+          {DAY_CHOICES.map((choice) => (
+            <Button
+              key={choice}
+              type="button"
+              role="radio"
+              aria-checked={days === choice}
+              variant={days === choice ? "default" : "outline"}
+              className="h-10"
+              onClick={() => setDays(choice)}
+            >
+              {choice}일
+            </Button>
+          ))}
+        </div>
+        <p className="text-xs text-muted-foreground">14일 동안 쓰지 않아도 끝납니다.</p>
+      </fieldset>
+
+      <div className="flex flex-col gap-2 rounded-lg border p-3 text-sm text-muted-foreground">
+        <p>
+          이 에이전트용 SSH 키를 이 브라우저에서 새로 만듭니다. 볼트의 키와 비밀번호는 보내지 않습니다. 승인한 뒤 보이는 한 줄을 각 호스트의{" "}
+          <code className="font-mono">~/.ssh/authorized_keys</code>에 넣어야 접속됩니다.
+        </p>
+        <p>에이전트가 실행하는 명령은 연결 목록과 활동 기록에 남고, 언제든 끊거나 권한을 거둘 수 있습니다.</p>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <Label htmlFor="grant-password">계정 비밀번호</Label>
+        <Input
+          id="grant-password"
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          className="h-11"
+        />
+      </div>
+      {needsTotp && (
+        <div className="flex flex-col gap-2">
+          <Label htmlFor="grant-totp">인증 앱 코드</Label>
+          <Input
+            id="grant-totp"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            value={totp}
+            onChange={(event) => setTotp(event.target.value)}
+            className="h-11"
+          />
+        </div>
+      )}
+
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" className="h-11" disabled={busy}>
+          {submitLabel}
+        </Button>
+        {onCancel && (
+          <Button type="button" variant="outline" className="h-11" disabled={busy} onClick={onCancel}>
+            {cancelLabel ?? "취소"}
+          </Button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+/** The authorized_keys line for a grant: no forwarding, no PTY, no agent forwarding. */
+export function authorizedKeysLine(publicKey: string) {
+  return `restrict ${publicKey}`;
+}
