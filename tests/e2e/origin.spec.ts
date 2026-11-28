@@ -3,7 +3,26 @@
 // 거절이 Origin 때문인지(로그인이 없어서가 아니라) 본다.
 import { type BrowserContext, expect, test } from "./support/fixtures";
 import { WebSocket } from "ws";
+import { parsePublicOrigin } from "../../src/server/origins";
 import { APP_PORT, GATEWAY_PORT } from "./support/ports";
+
+// global-setup starts the app with this process's environment, so it reads the same value.
+const PUBLIC_ORIGIN = parsePublicOrigin(process.env.PSWRSH_PUBLIC_ORIGIN);
+
+/** Addresses that look like the public origin but are not it. */
+function publicLookalikes(origin: string) {
+  const url = new URL(origin);
+  const other = url.protocol === "https:" ? "http:" : "https:";
+  const defaultPort = url.protocol === "https:" ? "443" : "80";
+  const parent = url.hostname.split(".").slice(1).join(".");
+  return [
+    `${other}//${url.host}`,
+    ...(url.port ? [] : [`${url.protocol}//${url.hostname}:${defaultPort}`]),
+    `${origin}.evil.example`,
+    `${url.protocol}//evil.${url.host}`,
+    ...(parent.includes(".") ? [`${url.protocol}//${parent}`] : []),
+  ];
+}
 
 const ENDPOINTS = [
   { label: "게이트웨이 직접", url: `ws://127.0.0.1:${GATEWAY_PORT}/ws` },
@@ -27,12 +46,8 @@ const EXTERNAL_ORIGINS = [
   `http://127.0.0.1:${GATEWAY_PORT}`,
   // 앱 포트가 아닌 3000도 거절이어야 한다(테스트가 다른 포트로 돌 때만 의미가 있다).
   ...(APP_PORT === 3000 ? [] : ["http://127.0.0.1:3000", "http://localhost:3000"]),
-  // 임시 공개 주소와 비슷한 주소.
-  "http://ssh.psw.kr",
-  "https://ssh.psw.kr:443",
-  "https://ssh.psw.kr.evil.example",
-  "https://evil.ssh.psw.kr",
-  "https://psw.kr",
+  // 공개 주소(PSWRSH_PUBLIC_ORIGIN)와 비슷한 주소.
+  ...(PUBLIC_ORIGIN ? publicLookalikes(PUBLIC_ORIGIN) : []),
 ];
 
 /** The logged-in context's cookies, as a browser on the app's page would send them. */
@@ -72,8 +87,9 @@ for (const { label, url } of ENDPOINTS) {
       expect((await attempt(url, undefined, await cookieHeader(context))).opened).toBe(false);
     });
 
-    // https://ssh.psw.kr: 주인이 정한 임시 Cloudflare Tunnel 주소다.
-    for (const origin of [`http://127.0.0.1:${APP_PORT}`, `http://localhost:${APP_PORT}`, "https://ssh.psw.kr"]) {
+    // 공개 주소는 PSWRSH_PUBLIC_ORIGIN이고, 없으면 기본값 https://ssh.psw.kr(Cloudflare Tunnel)이다.
+    const appOrigins = [`http://127.0.0.1:${APP_PORT}`, `http://localhost:${APP_PORT}`, ...(PUBLIC_ORIGIN ? [PUBLIC_ORIGIN] : [])];
+    for (const origin of appOrigins) {
       test(`앱 Origin ${origin} 은 열린다`, async ({ context }) => {
         expect((await attempt(url, origin, await cookieHeader(context))).opened).toBe(true);
       });

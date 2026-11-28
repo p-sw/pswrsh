@@ -28,6 +28,8 @@ async function freePort() {
 
 const APP_PORT = await freePort();
 const ORIGIN = `http://127.0.0.1:${APP_PORT}`;
+/** Given to the gateway as PSWRSH_PUBLIC_ORIGIN, in place of the default public origin. */
+const PUBLIC_ORIGIN = "https://pswrsh.example.test";
 let GW = 0;
 let gateway: ChildProcess;
 let gatewayLog = "";
@@ -43,7 +45,7 @@ async function startGateway() {
     ["--disable-warning=ExperimentalWarning", "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "gateway/server.mts"],
     {
       cwd: ROOT,
-      env: { ...process.env, PORT: String(APP_PORT), PSWRSH_GATEWAY_PORT: String(GW), PSWRSH_DATA_DIR: dataDir, PSWRSH_IDLE_UNIT_MS: "1000" },
+      env: { ...process.env, PORT: String(APP_PORT), PSWRSH_GATEWAY_PORT: String(GW), PSWRSH_DATA_DIR: dataDir, PSWRSH_IDLE_UNIT_MS: "1000", PSWRSH_PUBLIC_ORIGIN: PUBLIC_ORIGIN },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
@@ -387,10 +389,17 @@ describe("rename: PATCH /api/sessions/:id", () => {
     });
   }
 
-  test("https://ssh.psw.kr is an allowed Origin", async () => {
+  test("PSWRSH_PUBLIC_ORIGIN is an allowed Origin", async () => {
     const { cookie } = account();
     const { id } = await connect(cookie);
-    assert.equal((await rename(cookie, id!, { name: "ok" }, "https://ssh.psw.kr")).status, 200);
+    assert.equal((await rename(cookie, id!, { name: "ok" }, PUBLIC_ORIGIN)).status, 200);
+  });
+
+  test("the default public origin is not allowed once PSWRSH_PUBLIC_ORIGIN replaces it", async () => {
+    const { cookie } = account();
+    const { id, name } = await connect(cookie);
+    assert.equal((await rename(cookie, id!, { name: "pwned" }, "https://ssh.psw.kr")).status, 403);
+    assert.equal((await list(cookie)).sessions[0].name, name);
   });
 
   test("another account's connection -> 404", async () => {
