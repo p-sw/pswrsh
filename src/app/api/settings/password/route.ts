@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { revokeAllGrants } from "@/server/agents.ts";
 import { db } from "@/server/db.ts";
 import { clientIp, currentUser, fail, ok, readJson, sessionToken } from "@/server/http.ts";
 import { confirmPassword } from "@/server/login.ts";
@@ -15,5 +16,6 @@ export async function POST(request: NextRequest) {
   db().prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(await hashPassword(body.next), user.id);
   // Other browsers that knew the old password are logged out; this one stays.
   deleteOtherSessions(user.id, sessionToken(request));
+  revokeAllGrants(user.id, "password_changed");
   return ok();
 }

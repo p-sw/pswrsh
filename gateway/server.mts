@@ -1,6 +1,6 @@
 // SSH gateway. The gateway owns the SSH session. The browser socket can drop
 // without closing SSH. Never log or persist message contents: they can carry credentials.
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import ssh2 from "ssh2";
@@ -18,6 +18,7 @@ import {
   closeAccount,
   countFor,
   dropSession,
+  fingerprintOf,
   listSessions,
   nameTaken,
   ownedSession,
@@ -26,6 +27,7 @@ import {
   uniqueName,
   type LiveSession,
 } from "./live-sessions.mts";
+import { handleMcp, startAgentSweep } from "./mcp.mts";
 
 const { Client, utils } = ssh2;
 
@@ -43,15 +45,6 @@ function loginUser(req: IncomingMessage) {
   } catch {
     return null;
   }
-}
-
-function fingerprintOf(key: Buffer): { algorithm: string; fingerprint: string } {
-  const nameLength = key.readUInt32BE(0);
-  const digest = createHash("sha256").update(key).digest("base64").replace(/=+$/, "");
-  return {
-    algorithm: key.subarray(4, 4 + nameLength).toString("ascii"),
-    fingerprint: `SHA256:${digest}`,
-  };
 }
 
 function describeError(err: Error & { level?: string; code?: string }): { code: ErrorCode; message: string } {
@@ -237,6 +230,7 @@ function handleSocket(ws: WebSocket, accountId: number) {
       idleAt: null,
       scrollback: [],
       scrollbackBytes: 0,
+      agent: null,
       write: (data) => {
         session.lastInputAt = Date.now();
         stream?.write(data);
@@ -488,6 +482,11 @@ function writeJson(res: ServerResponse, status: number, body: unknown) {
 
 const server = createServer((req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  // Agents: bearer tokens only. Cookies are never read here.
+  if (url.pathname === "/mcp") {
+    void handleMcp(req, res);
+    return;
+  }
   const user = loginUser(req);
   if (!user) {
     writeJson(res, 401, { error: "login_required" });
@@ -543,6 +542,8 @@ wss.on("connection", (socket, req) => {
   }
   handleSocket(socket, user.id);
 });
+
+startAgentSweep();
 
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`[gateway] listening on 127.0.0.1:${PORT}`);

@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronLeft, Plus } from "lucide-react";
+import { Bot, ChevronLeft, Plus } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
@@ -123,14 +123,26 @@ function SessionItem({
       ) : (
         <p className="truncate font-medium">{session.name}</p>
       )}
+      {session.agent && (
+        <p className="flex min-w-0 items-center gap-1.5 text-sm" data-testid="agent-badge">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/15 px-2 py-0.5 text-xs font-medium text-primary">
+            <Bot className="size-3" aria-hidden />
+            에이전트
+          </span>
+          <span className="truncate text-muted-foreground">{session.agent.grantName}</span>
+        </p>
+      )}
+      {session.agent && <p className="truncate font-mono text-xs text-muted-foreground">$ {session.agent.command}</p>}
       <p className="text-sm text-muted-foreground">
         {session.viewers > 0 ? `연결됨 · 기기 ${session.viewers}대에서 사용 중` : "분리됨"}
       </p>
+      {!session.agent && (
       <p className="text-xs text-muted-foreground">
         {session.expiresAt
           ? `남은 유지 시간 ${remainingLabel(session.expiresAt, now)}`
           : "기기가 붙어 있는 동안 계속 유지됩니다"}
       </p>
+      )}
       <p className="text-xs text-muted-foreground">시작 {when(session.startedAt)}</p>
       <p className="text-xs text-muted-foreground">마지막 입력 {when(session.lastInputAt)}</p>
       {!editing && (

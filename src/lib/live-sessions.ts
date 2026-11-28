@@ -12,6 +12,8 @@ export type LiveSession = {
   startedAt: string;
   lastInputAt: string;
   expiresAt: string | null;
+  /** Set when an AI agent runs this connection through /mcp (one command, no TTY). */
+  agent?: { grantId: string; grantName: string; command: string } | null;
 };
 
 export type LiveSessionList = { sessions: LiveSession[]; limit: number };

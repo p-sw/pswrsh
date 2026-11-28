@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronLeft } from "lucide-react";
+import { Bot, ChevronLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { MobileNav } from "@/components/app/mobile-nav";
@@ -10,6 +10,7 @@ import { PasskeySection } from "@/components/settings/passkey-section";
 import { TerminalStyleSection } from "@/components/settings/terminal-style-section";
 import { KeepAliveSection, SignupSection } from "@/components/settings/session-section";
 import { DangerSection } from "@/components/settings/danger-section";
+import { Section } from "@/components/settings/shared";
 import type { AccountSettings } from "@/server/settings.ts";
 
 export function SettingsClient() {
@@ -59,6 +60,15 @@ export function SettingsClient() {
                 initial={settings.terminalStyle}
                 onSaved={(terminalStyle) => setSettings({ ...settings, terminalStyle })}
               />
+              <Section title="에이전트" description="AI 에이전트가 MCP로 SSH 명령을 실행하도록 권한을 주고, 기록을 보고, 해제합니다.">
+                <Link href="/agents" className="flex h-11 items-center justify-between rounded-lg border px-3 text-sm hover:bg-accent">
+                  <span className="flex items-center gap-2">
+                    <Bot className="size-4" aria-hidden />
+                    에이전트 관리
+                  </span>
+                  <ChevronRight className="size-4" aria-hidden />
+                </Link>
+              </Section>
               <KeepAliveSection
                 minutes={settings.keepAliveMinutes}
                 onChanged={(keepAliveMinutes) => setSettings({ ...settings, keepAliveMinutes })}

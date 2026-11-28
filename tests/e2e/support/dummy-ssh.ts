@@ -57,6 +57,10 @@ export class DummySsh {
   /** Each input chunk with its arrival time (Date.now()), for timing assertions. Cleared with takeInputHex. */
   inputLog: { at: number; hex: string }[] = [];
   size: { cols: number; rows: number } | null = null;
+  /** Commands run through exec channels (agents), in order. */
+  execs: { command: string; pty: boolean }[] = [];
+  /** Running exec channels that have not closed yet. */
+  runningExecs = 0;
   private stream: ServerChannel | null = null;
   private clients = new Set<Connection>();
   private server: InstanceType<typeof Server>;
@@ -106,13 +110,20 @@ export class DummySsh {
     client.on("ready", () => {
       client.on("session", (acceptSession) => {
         const session = acceptSession();
+        let sawPty = false;
         session.on("pty", (accept, _reject, info) => {
+          sawPty = true;
           this.size = { cols: info.cols, rows: info.rows };
           accept?.();
         });
         session.on("window-change", (accept, _reject, info) => {
           this.size = { cols: info.cols, rows: info.rows };
           accept?.();
+        });
+        session.on("exec", (accept, _reject, info) => {
+          const stream = accept();
+          this.execs.push({ command: info.command, pty: sawPty });
+          this.runExec(info.command, stream);
         });
         session.on("shell", (accept) => {
           const stream = accept();
@@ -131,6 +142,50 @@ export class DummySsh {
       this.open--;
       this.clients.delete(client);
     });
+  }
+
+  /**
+   * A tiny fake shell for exec: "echo <text>", "fail" (stderr, exit 3), "cat" (stdin back),
+   * "sleep" (runs until the client closes it), "flood" (2 MiB of output). Anything else
+   * prints "ran: <command>".
+   */
+  private runExec(command: string, stream: ServerChannel) {
+    this.runningExecs++;
+    let closed = false;
+    const close = (code: number) => {
+      if (closed) return;
+      closed = true;
+      stream.exit(code);
+      stream.end();
+    };
+    stream.on("close", () => {
+      closed = true;
+      this.runningExecs--;
+    });
+    if (command.startsWith("echo ")) {
+      stream.write(command.slice(5) + "\n");
+      return close(0);
+    }
+    if (command === "fail") {
+      stream.stderr.write("it failed\n");
+      return close(3);
+    }
+    if (command === "cat") {
+      const chunks: Buffer[] = [];
+      stream.on("data", (data: Buffer) => chunks.push(data));
+      stream.on("end", () => {
+        stream.write(Buffer.concat(chunks));
+        close(0);
+      });
+      return;
+    }
+    if (command === "sleep") return;
+    if (command === "flood") {
+      stream.write(Buffer.alloc(2 * 1024 * 1024, 0x61));
+      return close(0);
+    }
+    stream.write(`ran: ${command}\n`);
+    close(0);
   }
 
   private onAuth(ctx: AuthContext) {

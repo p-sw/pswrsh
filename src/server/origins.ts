@@ -33,3 +33,19 @@ export const ALLOWED_ORIGINS = new Set([
   `http://localhost:${APP_PORT}`,
   ...(PUBLIC_ORIGIN ? [PUBLIC_ORIGIN] : []),
 ]);
+
+/** Where agents reach the MCP endpoint, on each origin this app is served from. */
+export const MCP_PATH = "/mcp";
+export const MCP_RESOURCES = new Set([...ALLOWED_ORIGINS].map((origin) => origin + MCP_PATH));
+
+/**
+ * The app origin a request came in on, from its Host and forwarded proto, when that is one
+ * of ALLOWED_ORIGINS. Otherwise the public origin, or loopback when there is none. Used for
+ * OAuth metadata, so a client is never told about an origin this app does not serve.
+ */
+export function requestOrigin(host: string | null | undefined, forwardedProto: string | null | undefined, fallbackProto = "http") {
+  const proto = forwardedProto?.split(",")[0]?.trim() || fallbackProto;
+  const candidate = host ? `${proto}://${host.split(",")[0].trim()}` : "";
+  if (ALLOWED_ORIGINS.has(candidate)) return candidate;
+  return PUBLIC_ORIGIN ?? `http://127.0.0.1:${APP_PORT}`;
+}
