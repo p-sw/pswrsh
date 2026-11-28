@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { ApprovalBanner } from "@/components/agents/approvals";
 import { VaultProvider } from "@/components/app/vault-provider";
 import "./globals.css";
 
@@ -30,7 +31,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="ko" className={`dark ${geistSans.variable} ${geistMono.variable} antialiased`}>
       <body className="font-sans">
-        <VaultProvider>{children}</VaultProvider>
+        <VaultProvider>
+          {children}
+          <ApprovalBanner />
+        </VaultProvider>
       </body>
     </html>
   );

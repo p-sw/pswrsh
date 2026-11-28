@@ -16,8 +16,8 @@ async function copy(value: string, label: string) {
 }
 
 /** The line each granted host needs in authorized_keys, with copy buttons. */
-export function InstallKey({ publicKey }: { publicKey: string }) {
-  const line = authorizedKeysLine(publicKey);
+export function InstallKey({ publicKey, shell = false }: { publicKey: string; shell?: boolean }) {
+  const line = authorizedKeysLine(publicKey, shell);
   const command = echoInstallCommand(line);
   return (
     <div className="flex flex-col gap-2">
@@ -37,7 +37,7 @@ export function InstallKey({ publicKey }: { publicKey: string }) {
         )}
       </div>
       <p className="text-xs text-muted-foreground">
-        <code className="font-mono">restrict</code>는 포트 포워딩, 에이전트 포워딩, PTY를 막습니다. 에이전트 전용 계정을 쓰고, 게이트웨이 주소를 안다면{" "}
+        <code className="font-mono">restrict</code>는 포트 포워딩, 에이전트 포워딩, PTY를 막습니다{shell ? " (대화형 셸을 위해 pty만 다시 엽니다)" : ""}. 에이전트 전용 계정을 쓰고, 게이트웨이 주소를 안다면{" "}
         <code className="font-mono">from=&quot;주소&quot;</code>도 앞에 붙이세요.
       </p>
     </div>

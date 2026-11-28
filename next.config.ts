@@ -4,6 +4,11 @@ const gatewayPort = process.env.PSWRSH_GATEWAY_PORT ?? "3101";
 
 const nextConfig: NextConfig = {
   cacheComponents: true,
+  experimental: {
+    // Rewrites to the gateway give up after 30 s by default. An agent's run_command may run
+    // for 10 minutes and await_approval waits up to a minute.
+    proxyTimeout: 11 * 60 * 1000,
+  },
   partialPrefetching: true,
   turbopack: {
     rules: {

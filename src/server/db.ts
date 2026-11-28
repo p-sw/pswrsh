@@ -144,6 +144,25 @@ CREATE TABLE IF NOT EXISTS agent_audit (
   hash TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS agent_audit_user ON agent_audit(user_id, id);
+-- Agent requests that wait for the owner (src/server/agent-approvals.ts). The command is
+-- kept only until it runs or the request ends; afterwards only its redacted form stays.
+CREATE TABLE IF NOT EXISTS agent_approvals (
+  id TEXT PRIMARY KEY,
+  grant_id TEXT NOT NULL REFERENCES agent_grants(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  host TEXT NOT NULL,
+  command TEXT NOT NULL,
+  rule TEXT,
+  reason TEXT,
+  shell_id TEXT,
+  options TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  state TEXT NOT NULL,
+  decided_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS agent_approvals_user ON agent_approvals(user_id, state);
 `;
 
 /** Columns added to users after the first release. Existing databases get them on open. */
@@ -156,13 +175,21 @@ const USER_COLUMNS: [string, string][] = [
   ["terminal_style", "TEXT"],
 ];
 
-function migrate(database: DatabaseSync) {
+/** Columns added to agent_grants after it shipped. */
+const GRANT_COLUMNS: [string, string][] = [["policy", "TEXT"]];
+
+function addColumns(database: DatabaseSync, table: string, columns: [string, string][]) {
   const existing = new Set(
-    (database.prepare("PRAGMA table_info(users)").all() as { name: string }[]).map((column) => column.name),
+    (database.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((column) => column.name),
   );
-  for (const [name, type] of USER_COLUMNS) {
-    if (!existing.has(name)) database.exec(`ALTER TABLE users ADD COLUMN ${name} ${type}`);
+  for (const [name, type] of columns) {
+    if (!existing.has(name)) database.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   }
+}
+
+function migrate(database: DatabaseSync) {
+  addColumns(database, "users", USER_COLUMNS);
+  addColumns(database, "agent_grants", GRANT_COLUMNS);
 }
 
 const globalForDb = globalThis as typeof globalThis & { __pswrshDb?: DatabaseSync };

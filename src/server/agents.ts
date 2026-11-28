@@ -9,6 +9,7 @@
 //
 // Shared by the Next server and the gateway: relative .ts imports, no TypeScript-only syntax.
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } from "node:crypto";
+import { defaultPolicy, storedPolicy, type GrantPolicy } from "./agent-policy.ts";
 import { db, now } from "./db.ts";
 
 export const ACCESS_TTL_MS = 60 * 60 * 1000;
@@ -40,6 +41,7 @@ export type Grant = {
   clientId: string | null;
   clientName: string | null;
   hosts: GrantHost[];
+  policy: GrantPolicy;
   publicKey: string;
   createdAt: number;
   expiresAt: number;
@@ -54,6 +56,7 @@ type GrantRow = {
   client_id: string | null;
   client_name: string | null;
   hosts: string;
+  policy: string | null;
   public_key: string;
   key_box: string;
   created_at: number;
@@ -111,6 +114,7 @@ function toGrant(row: GrantRow): Grant {
     clientId: row.client_id,
     clientName: row.client_name,
     hosts: JSON.parse(row.hosts) as GrantHost[],
+    policy: storedPolicy(row.policy),
     publicKey: row.public_key,
     createdAt: row.created_at,
     expiresAt: row.expires_at,
@@ -192,6 +196,8 @@ export type NewGrant = {
   clientId: string | null;
   clientName: string | null;
   hosts: GrantHost[];
+  /** Default: defaultPolicy() (ask for risky commands, no shell). */
+  policy?: GrantPolicy;
   publicKey: string;
   privateKey: string;
   days: number;
@@ -206,10 +212,10 @@ export function createGrant(input: NewGrant): { grantId: string; dek: Buffer; ex
   const keyBox = boxWith(dek, Buffer.from(input.privateKey, "utf8"), `key:${grantId}`);
   db()
     .prepare(
-      `INSERT INTO agent_grants (id, user_id, name, client_id, client_name, hosts, public_key, key_box, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO agent_grants (id, user_id, name, client_id, client_name, hosts, policy, public_key, key_box, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(grantId, input.userId, input.name, input.clientId, input.clientName, JSON.stringify(input.hosts), input.publicKey, keyBox, at, expiresAt);
+    .run(grantId, input.userId, input.name, input.clientId, input.clientName, JSON.stringify(input.hosts), JSON.stringify(input.policy ?? defaultPolicy()), input.publicKey, keyBox, at, expiresAt);
   appendAudit(input.userId, { grantId, grantName: input.name, event: "grant_created", outcome: input.clientId ? "oauth" : "token" });
   return { grantId, dek, expiresAt };
 }
@@ -235,6 +241,9 @@ function endGrant(row: GrantRow, reason: string) {
   database.prepare("UPDATE agent_grants SET revoked_at = ?, key_box = '' WHERE id = ? AND revoked_at IS NULL").run(at, row.id);
   database.prepare("DELETE FROM agent_tokens WHERE grant_id = ?").run(row.id);
   database.prepare("DELETE FROM oauth_codes WHERE grant_id = ?").run(row.id);
+  database
+    .prepare("UPDATE agent_approvals SET state = 'cancelled', command = '', options = NULL, decided_at = ? WHERE grant_id = ? AND state IN ('pending', 'approved')")
+    .run(at, row.id);
   appendAudit(row.user_id, { grantId: row.id, grantName: row.name, event: "grant_revoked", outcome: reason });
 }
 
@@ -252,6 +261,21 @@ export function revokeAllGrants(userId: number, reason = "user") {
     .all(userId) as GrantRow[];
   for (const row of rows) endGrant(row, reason);
   return rows.length;
+}
+
+/** Replaces the rules of an active grant. Only the owner, from the browser, after a step-up. */
+export function updateGrantPolicy(userId: number, grantId: string, policy: GrantPolicy) {
+  const row = grantRow(grantId);
+  if (!row || row.user_id !== userId || !rowActive(row)) return false;
+  db().prepare("UPDATE agent_grants SET policy = ? WHERE id = ?").run(JSON.stringify(policy), grantId);
+  appendAudit(userId, { grantId, grantName: row.name, event: "policy_changed", outcome: policy.approval });
+  return true;
+}
+
+/** The grant as stored now, for checks that must see a policy change at once. */
+export function currentGrant(grantId: string): Grant | null {
+  const row = grantRow(grantId);
+  return row && rowActive(row) ? toGrant(row) : null;
 }
 
 /** For the gateway's sweep: false once the grant was revoked, expired or deleted. */

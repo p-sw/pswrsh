@@ -241,3 +241,44 @@ test("OAuth 없이 만든 토큰도 같은 범위로 동작하고, 화면에 한
   await page.reload();
   await expect(page.getByTestId("issued-token")).toHaveCount(0);
 });
+
+test("물어볼 명령은 화면 위 승인 카드에서 허용해야 실행되고, 막을 명령은 실행되지 않는다", async ({ page }) => {
+  await hostWithAcceptedKey(page);
+  const clientId = await register(page);
+  const { verifier, challenge } = pkce();
+  await page.goto(authorizeUrl(clientId, challenge, "st-ask"));
+  await unlock(page).catch(() => undefined);
+  const { code } = await approve(page, "st-ask");
+  const exchanged = await token(page, { grant_type: "authorization_code", code, redirect_uri: REDIRECT, client_id: clientId, code_verifier: verifier });
+  const access = exchanged.body.access_token as string;
+  dummy.policy = (attempt) => (attempt.method === "publickey" ? { accept: true } : { accept: false, methods: ["publickey"] });
+
+  // Default rules: "rm -rf /" is refused without asking.
+  const denied = await mcp(page, access, "tools/call", { name: "run_command", arguments: { host: "dev", command: "rm -rf /" } });
+  expect(denied.body.result.isError).toBe(true);
+  expect(dummy.execs.map((e) => e.command)).not.toContain("rm -rf /");
+
+  // "sudo ..." waits for the owner, who sees exactly that command on any page.
+  const asking = mcp(page, access, "tools/call", { name: "run_command", arguments: { host: "dev", command: "sudo whoami", reason: "check user", wait_seconds: 30 } });
+  await page.goto("/connections");
+  const card = page.getByRole("alertdialog", { name: /에이전트 승인 요청/ });
+  await expect(card).toBeVisible();
+  await expect(card.getByTestId("approval-command")).toHaveText("sudo whoami");
+  await expect(card).toContainText("check user");
+  expect(dummy.execs.map((e) => e.command)).not.toContain("sudo whoami");
+  await card.getByRole("button", { name: "허용" }).click();
+  const ran = await asking;
+  expect(ran.body.result.structuredContent).toMatchObject({ exit_code: 0, stdout: "ran: sudo whoami\n" });
+  await expect(card).toHaveCount(0);
+
+  // Denying sends an error back and runs nothing.
+  const second = mcp(page, access, "tools/call", { name: "run_command", arguments: { host: "dev", command: "sudo reboot-later", wait_seconds: 30 } });
+  await expect(card.getByTestId("approval-command")).toHaveText("sudo reboot-later");
+  await card.getByRole("button", { name: "거부" }).click();
+  expect((await second).body.result.isError).toBe(true);
+  expect(dummy.execs.map((e) => e.command)).not.toContain("sudo reboot-later");
+
+  await page.goto("/agents");
+  await expect(page.getByTestId("grant-policy")).toBeVisible();
+  await expect(page.getByTestId("audit-log")).toContainText("sudo whoami");
+});

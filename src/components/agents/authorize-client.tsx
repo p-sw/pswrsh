@@ -19,7 +19,7 @@ export function AuthorizeClient() {
   const { vaultRef, unlocked, unlock } = useVault();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [firstRun, setFirstRun] = useState<boolean | null>(null);
-  const [approved, setApproved] = useState<{ redirect: string; publicKey: string } | null>(null);
+  const [approved, setApproved] = useState<{ redirect: string; publicKey: string; shell: boolean } | null>(null);
   const search = typeof window === "undefined" ? "" : window.location.search;
 
   useEffect(() => {
@@ -75,7 +75,7 @@ export function AuthorizeClient() {
           <p className="text-sm text-muted-foreground">
             고른 호스트마다 아래 줄을 <code className="font-mono">~/.ssh/authorized_keys</code>에 넣으세요. 나중에 에이전트 화면에서도 볼 수 있습니다.
           </p>
-          <InstallKey publicKey={approved.publicKey} />
+          <InstallKey publicKey={approved.publicKey} shell={approved.shell} />
           <Button type="button" className="h-11 self-start" onClick={() => (window.location.href = approved.redirect)}>
             {request.client.name}(으)로 돌아가기
           </Button>
@@ -109,7 +109,7 @@ export function AuthorizeClient() {
       });
       const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
       if (!response.ok) return grantError(typeof body.error === "string" ? body.error : undefined);
-      setApproved({ redirect: String(body.redirect), publicKey: grant.publicKey });
+      setApproved({ redirect: String(body.redirect), publicKey: grant.publicKey, shell: grant.policy.shell });
       return null;
     } catch {
       return grantError("network");

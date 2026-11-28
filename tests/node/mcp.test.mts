@@ -18,6 +18,8 @@ process.env.PSWRSH_DATA_DIR = dataDir;
 const { db } = await import("../../src/server/db.ts");
 const { createSession } = await import("../../src/server/sessions.ts");
 const agents = await import("../../src/server/agents.ts");
+const approvals = await import("../../src/server/agent-approvals.ts");
+const { defaultPolicy } = await import("../../src/server/agent-policy.ts");
 const { DummySsh, newKeyPair, publicKeyBlob } = await import("../e2e/support/dummy-ssh.ts");
 
 async function freePort() {
@@ -78,14 +80,14 @@ function account() {
 }
 
 /** A grant for the dummy SSH server, reached through the OAuth code exchange. */
-function grant(opts: { userId?: number; fingerprint?: string; resource?: string; hosts?: any[] } = {}) {
+function grant(opts: { userId?: number; fingerprint?: string; resource?: string; hosts?: any[]; policy?: Record<string, unknown> } = {}) {
   const userId = opts.userId ?? account().id;
   const pair = newKeyPair();
   const client = agents.registerClient({ client_name: "test agent", redirect_uris: ["http://127.0.0.1:9/cb"] }) as any;
   const hosts = opts.hosts ?? [
     { id: "h1", name: "web", hostname: "127.0.0.1", port: ssh.port, username: "agent", algorithm: "ssh-ed25519", fingerprint: opts.fingerprint ?? ssh.fingerprint },
   ];
-  const { grantId, dek } = agents.createGrant({ userId, name: "laptop", clientId: client.id, clientName: client.name, hosts, publicKey: pair.public, privateKey: pair.private, days: 30 });
+  const { grantId, dek } = agents.createGrant({ userId, name: "laptop", clientId: client.id, clientName: client.name, hosts, policy: { ...defaultPolicy(), ...(opts.policy ?? {}) } as any, publicKey: pair.public, privateKey: pair.private, days: 30 });
   const verifier = "x".repeat(60);
   const code = agents.issueCode({
     grantId,
@@ -194,7 +196,7 @@ describe("protocol", () => {
     const notified = await http("POST", "/mcp", { authorization: `Bearer ${token}` }, { jsonrpc: "2.0", method: "notifications/initialized" });
     assert.equal(notified.status, 202);
     const tools = (await rpc(token, "tools/list")).body.result.tools.map((t: any) => t.name);
-    assert.deepEqual(tools, ["list_hosts", "run_command", "list_sessions"]);
+    assert.deepEqual(tools, ["list_hosts", "run_command", "await_approval", "list_sessions"]);
   });
 
   test("list_hosts shows only the granted hosts, never keys", async () => {
@@ -357,5 +359,154 @@ describe("audit", () => {
     assert.equal(ran.host, "web");
     assert.equal(agents.verifyAudit(g.userId), null);
     assert.doesNotMatch(gatewayLog, /hunter2/);
+  });
+});
+
+describe("rules and approval", () => {
+  test("a deny rule refuses before any connection", async () => {
+    const { token } = grant();
+    const connections = ssh.connections;
+    const result = await call(token, "run_command", { host: "web", command: "ls && rm -rf /" });
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent.outcome, "denied_policy");
+    assert.equal(ssh.connections, connections);
+  });
+
+  test("an ask rule waits; after the owner approves, await_approval runs exactly that command once", async () => {
+    const g = grant();
+    const before = ssh.execs.length;
+    const pending = await call(g.token, "run_command", { host: "web", command: "sudo echo hi", reason: "check", wait_seconds: 0 });
+    assert.equal(pending.isError, undefined);
+    assert.equal(pending.structuredContent.status, "pending");
+    const id = pending.structuredContent.approval_id;
+    assert.equal(ssh.execs.length, before);
+    const [listed] = approvals.listPending(g.userId);
+    assert.deepEqual([listed.id, listed.command, listed.rule, listed.reason, listed.kind], [id, "sudo echo hi", "sudo *", "check", "command"]);
+    // Another account cannot decide it.
+    assert.equal(approvals.decideApproval(g.userId + 999, id, "approve"), "not_found");
+    assert.equal(approvals.decideApproval(g.userId, id, "approve"), "ok");
+    const ran = await call(g.token, "await_approval", { approval_id: id });
+    assert.equal(ran.structuredContent.exit_code, 0);
+    assert.deepEqual(ssh.execs.slice(before).map((x) => x.command), ["sudo echo hi"]);
+    const again = await call(g.token, "await_approval", { approval_id: id, wait_seconds: 0 });
+    assert.equal(again.isError, true);
+  });
+
+  test("an approval given while the call waits runs in the same call", async () => {
+    const g = grant({ policy: { approval: "always" } });
+    const running = call(g.token, "run_command", { host: "web", command: "echo waited", wait_seconds: 10 });
+    await until(() => approvals.listPending(g.userId).length === 1);
+    approvals.decideApproval(g.userId, approvals.listPending(g.userId)[0].id, "approve");
+    const result = await running;
+    assert.equal(result.structuredContent.stdout, "waited\n");
+  });
+
+  test("a denied request is an error and nothing runs", async () => {
+    const g = grant();
+    const before = ssh.execs.length;
+    const running = call(g.token, "run_command", { host: "web", command: "rm build.log", wait_seconds: 10 });
+    await until(() => approvals.listPending(g.userId).length === 1);
+    approvals.decideApproval(g.userId, approvals.listPending(g.userId)[0].id, "deny");
+    const result = await running;
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent.status, "denied");
+    assert.equal(ssh.execs.length, before);
+  });
+
+  test("an agent cannot see or use another grant's approval", async () => {
+    const one = grant();
+    const two = grant({ userId: one.userId });
+    const pending = await call(one.token, "run_command", { host: "web", command: "sudo id", wait_seconds: 0 });
+    approvals.decideApproval(one.userId, pending.structuredContent.approval_id, "approve");
+    const stolen = await call(two.token, "await_approval", { approval_id: pending.structuredContent.approval_id, wait_seconds: 0 });
+    assert.equal(stolen.isError, true);
+  });
+
+  test("revoking the grant cancels its pending requests", async () => {
+    const g = grant();
+    const pending = await call(g.token, "run_command", { host: "web", command: "sudo id", wait_seconds: 0 });
+    agents.revokeGrant(g.userId, g.grantId);
+    assert.equal(approvals.listPending(g.userId).length, 0);
+    const row = db().prepare("SELECT state, command FROM agent_approvals WHERE id = ?").get(pending.structuredContent.approval_id) as any;
+    assert.deepEqual([row.state, row.command], ["cancelled", ""]);
+  });
+
+  test("a policy change applies to the next call", async () => {
+    const g = grant({ policy: { approval: "none" } });
+    assert.equal((await call(g.token, "run_command", { host: "web", command: "sudo echo a" })).structuredContent.exit_code, 0);
+    agents.updateGrantPolicy(g.userId, g.grantId, { ...defaultPolicy(), approval: "always" });
+    assert.equal((await call(g.token, "run_command", { host: "web", command: "echo b", wait_seconds: 0 })).structuredContent.status, "pending");
+  });
+
+  test("approved commands keep only their redacted text", async () => {
+    const g = grant();
+    const pending = await call(g.token, "run_command", { host: "web", command: "sudo echo --password=hunter2", wait_seconds: 0 });
+    const id = pending.structuredContent.approval_id;
+    approvals.decideApproval(g.userId, id, "approve");
+    await call(g.token, "await_approval", { approval_id: id });
+    const row = db().prepare("SELECT command, options FROM agent_approvals WHERE id = ?").get(id) as any;
+    assert.equal(row.command, "sudo echo --password=***");
+    assert.equal(row.options, null);
+  });
+});
+
+describe("interactive shell", () => {
+  test("shell tools exist only when the grant allows a shell", async () => {
+    const plain = grant();
+    const names = (await rpc(plain.token, "tools/list")).body.result.tools.map((t: any) => t.name);
+    assert.ok(!names.includes("open_shell"));
+    assert.equal((await rpc(plain.token, "tools/call", { name: "open_shell", arguments: { host: "web" } })).body.error.code, -32602);
+    const shelled = grant({ policy: { shell: true } });
+    const all = (await rpc(shelled.token, "tools/list")).body.result.tools.map((t: any) => t.name);
+    assert.ok(all.includes("open_shell") && all.includes("send_input") && all.includes("read_output") && all.includes("close_shell"));
+  });
+
+  test("open, type, read, close; the owner sees it in the connection list", async () => {
+    const { id, cookie } = account();
+    const g = grant({ userId: id, policy: { shell: true, approval: "none" } });
+    const opened = await call(g.token, "open_shell", { host: "web" });
+    assert.equal(opened.isError, undefined, JSON.stringify(opened));
+    const shellId = opened.structuredContent.shell_id;
+    assert.match(opened.structuredContent.output, /dummy-shell/);
+    const [listed] = await sessionsOf(cookie);
+    assert.deepEqual([listed.id, listed.agent.command], [shellId, "(대화형 셸)"]);
+    ssh.takeInputHex();
+    await call(g.token, "send_input", { shell_id: shellId, text: "uptime\n", wait_ms: 0 });
+    await until(() => ssh.inputHex() === Buffer.from("uptime\n").toString("hex"));
+    ssh.write("\x1b[1mbold\x1b[0m out\r\n");
+    const read = await call(g.token, "read_output", { shell_id: shellId, wait_ms: 2000 });
+    assert.equal(read.structuredContent.output, "bold out\n");
+    const closed = await call(g.token, "close_shell", { shell_id: shellId });
+    assert.equal(closed.structuredContent.closed, true);
+    await until(async () => (await sessionsOf(cookie)).length === 0);
+  });
+
+  test("opening a shell asks the owner under 'matched'; a denied line is refused", async () => {
+    const g = grant({ policy: { shell: true } });
+    const pending = await call(g.token, "open_shell", { host: "web", reason: "top", wait_seconds: 0 });
+    assert.equal(pending.structuredContent.status, "pending");
+    const [request] = approvals.listPending(g.userId);
+    assert.deepEqual([request.kind, request.reason], ["shell", "top"]);
+    approvals.decideApproval(g.userId, request.id, "approve");
+    const opened = await call(g.token, "await_approval", { approval_id: request.id });
+    const shellId = opened.structuredContent.shell_id;
+    assert.ok(shellId);
+    ssh.takeInputHex();
+    const refused = await call(g.token, "send_input", { shell_id: shellId, text: "cd /\nrm -rf /\n", wait_ms: 0 });
+    assert.equal(refused.structuredContent.outcome, "denied_policy");
+    const asked = await call(g.token, "send_input", { shell_id: shellId, text: "sudo reboot-ish\n", wait_ms: 0 });
+    assert.equal(asked.structuredContent.status, "pending");
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(ssh.inputHex(), "");
+    await call(g.token, "close_shell", { shell_id: shellId });
+  });
+
+  test("another grant cannot use the shell; revoking closes it", async () => {
+    const g = grant({ policy: { shell: true, approval: "none" } });
+    const other = grant({ policy: { shell: true, approval: "none" } });
+    const shellId = (await call(g.token, "open_shell", { host: "web" })).structuredContent.shell_id;
+    assert.equal((await call(other.token, "send_input", { shell_id: shellId, text: "x" })).isError, true);
+    agents.revokeGrant(g.userId, g.grantId);
+    await until(async () => !(await sessionsOf(`pswrsh_session=${encodeURIComponent(createSession(g.userId).token)}`)).some((s) => s.id === shellId));
   });
 });

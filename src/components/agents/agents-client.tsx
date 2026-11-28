@@ -6,7 +6,9 @@ import { Bot, ChevronLeft, Copy } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { GrantForm, grantError, type GrantHostInput, type GrantRequest } from "@/components/agents/grant-form";
+import { GrantForm, grantError, PolicyFields, type GrantHostInput, type GrantRequest } from "@/components/agents/grant-form";
+import { PendingApprovals } from "@/components/agents/approvals";
+import type { GrantPolicy } from "@/server/agent-policy.ts";
 import { InstallKey } from "@/components/agents/install-key";
 import { MobileNav } from "@/components/app/mobile-nav";
 import { UnlockScreen } from "@/components/app/unlock-screen";
@@ -21,6 +23,7 @@ type GrantView = {
   clientName: string | null;
   kind: "oauth" | "token";
   hosts: GrantHostInput[];
+  policy: GrantPolicy;
   publicKey: string;
   createdAt: string;
   expiresAt: string;
@@ -52,6 +55,13 @@ const OUTCOMES: Record<string, string> = {
   denied_host: "허용 안 된 호스트",
   denied_busy: "동시 실행 한도",
   denied_limit: "연결 한도",
+  denied_policy: "규칙으로 거절",
+  command: "명령",
+  shell: "셸",
+  input: "셸 입력",
+  matched: "규칙에 걸리면 묻기",
+  always: "항상 묻기",
+  none: "묻지 않기",
   oauth: "OAuth",
   token: "토큰",
   user: "직접 해제",
@@ -81,6 +91,17 @@ async function copy(value: string, label: string) {
 function describe(entry: AuditView) {
   if (entry.event === "grant_created") return "권한 생성";
   if (entry.event === "grant_revoked") return "권한 해제";
+  if (entry.event === "policy_changed") return "규칙 변경";
+  if (entry.event === "open_shell") return "셸 열기";
+  if (entry.event === "shell_closed") return "셸 닫힘";
+  const prefix: Record<string, string> = {
+    approval_requested: "승인 요청: ",
+    approval_granted: "허용: ",
+    approval_denied: "거부: ",
+    approval_used: "승인된 실행: ",
+    shell_input: "셸 입력: ",
+  };
+  if (prefix[entry.event]) return prefix[entry.event] + (entry.command ?? "");
   return entry.command ?? entry.event;
 }
 
@@ -92,7 +113,7 @@ export function AgentsClient() {
   const [needsTotp, setNeedsTotp] = useState(false);
   const [failed, setFailed] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [issued, setIssued] = useState<{ token: string; publicKey: string } | null>(null);
+  const [issued, setIssued] = useState<{ token: string; publicKey: string; shell: boolean } | null>(null);
   const [showRevoked, setShowRevoked] = useState(false);
 
   const reload = useCallback(async () => {
@@ -134,9 +155,9 @@ export function AgentsClient() {
       <CreateTokenGrant
         needsTotp={needsTotp}
         onCancel={() => setCreating(false)}
-        onCreated={(token, publicKey) => {
+        onCreated={(token, publicKey, shell) => {
           setCreating(false);
-          setIssued({ token, publicKey });
+          setIssued({ token, publicKey, shell });
           void reload();
         }}
       />
@@ -157,6 +178,7 @@ export function AgentsClient() {
             <h1 className="text-xl font-semibold tracking-tight">에이전트</h1>
           </header>
           {failed && <p className="py-6 text-sm text-destructive">불러오지 못했습니다.</p>}
+          <PendingApprovals onChange={() => void reload()} />
 
           <section className="flex flex-col gap-3 border-b py-6">
             <h2 className="text-base font-semibold">MCP 주소</h2>
@@ -200,7 +222,7 @@ export function AgentsClient() {
                   Claude Code 명령 복사
                 </Button>
               </div>
-              <InstallKey publicKey={issued.publicKey} />
+              <InstallKey publicKey={issued.publicKey} shell={issued.shell} />
               <Button type="button" variant="ghost" className="self-start" onClick={() => setIssued(null)}>
                 닫기
               </Button>
@@ -219,7 +241,7 @@ export function AgentsClient() {
             {grants && active.length === 0 && <p className="text-sm text-muted-foreground">에이전트에 준 권한이 없습니다.</p>}
             <ul className="flex flex-col gap-3">
               {active.map((grant) => (
-                <GrantItem key={grant.id} grant={grant} onRevoke={() => void revoke(grant.id)} />
+                <GrantItem key={grant.id} grant={grant} needsTotp={needsTotp} onRevoke={() => void revoke(grant.id)} onChanged={() => void reload()} />
               ))}
             </ul>
             {ended.length > 0 && (
@@ -268,8 +290,11 @@ export function AgentsClient() {
   );
 }
 
-function GrantItem({ grant, onRevoke }: { grant: GrantView; onRevoke: () => void }) {
+const APPROVAL_LABEL: Record<GrantPolicy["approval"], string> = { matched: "규칙에 걸리면 묻기", always: "항상 묻기", none: "묻지 않기" };
+
+function GrantItem({ grant, needsTotp, onRevoke, onChanged }: { grant: GrantView; needsTotp: boolean; onRevoke: () => void; onChanged: () => void }) {
   const [showKey, setShowKey] = useState(false);
+  const [editing, setEditing] = useState(false);
   return (
     <li className="flex flex-col gap-2 rounded-lg border p-3" data-testid="grant-item">
       <div className="flex items-start justify-between gap-3">
@@ -283,15 +308,34 @@ function GrantItem({ grant, onRevoke }: { grant: GrantView; onRevoke: () => void
             {grant.lastUsedAt ? ` · 마지막 사용 ${when(grant.lastUsedAt)}` : " · 아직 안 씀"}
           </p>
           <p className="text-sm text-muted-foreground">{grant.hosts.map((host) => host.name).join(", ")}</p>
+          <p className="text-xs text-muted-foreground" data-testid="grant-policy">
+            {APPROVAL_LABEL[grant.policy.approval]}
+            {grant.policy.shell ? " · 대화형 셸 허용" : ""}
+          </p>
         </div>
         <Button type="button" size="sm" variant="outline" onClick={onRevoke}>
           해제
         </Button>
       </div>
-      <Button type="button" size="sm" variant="ghost" className="self-start" onClick={() => setShowKey(!showKey)}>
-        {showKey ? "공개키 숨기기" : "authorized_keys 줄 보기"}
-      </Button>
-      {showKey && <InstallKey publicKey={grant.publicKey} />}
+      <div className="flex flex-wrap gap-1">
+        <Button type="button" size="sm" variant="ghost" onClick={() => setShowKey(!showKey)}>
+          {showKey ? "공개키 숨기기" : "authorized_keys 줄 보기"}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(!editing)}>
+          {editing ? "규칙 편집 닫기" : "규칙 바꾸기"}
+        </Button>
+      </div>
+      {editing && (
+        <EditPolicy
+          grant={grant}
+          needsTotp={needsTotp}
+          onDone={() => {
+            setEditing(false);
+            onChanged();
+          }}
+        />
+      )}
+      {showKey && <InstallKey publicKey={grant.publicKey} shell={grant.policy.shell} />}
     </li>
   );
 }
@@ -303,7 +347,7 @@ function CreateTokenGrant({
 }: {
   needsTotp: boolean;
   onCancel: () => void;
-  onCreated: (token: string, publicKey: string) => void;
+  onCreated: (token: string, publicKey: string, shell: boolean) => void;
 }) {
   const { vaultRef, unlocked, unlock } = useVault();
   const [firstRun, setFirstRun] = useState<boolean | null>(null);
@@ -331,7 +375,7 @@ function CreateTokenGrant({
       });
       const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
       if (!response.ok) return grantError(typeof body.error === "string" ? body.error : undefined);
-      onCreated(String(body.token), grant.publicKey);
+      onCreated(String(body.token), grant.publicKey, grant.policy.shell);
       return null;
     } catch {
       return grantError("network");
@@ -350,5 +394,65 @@ function CreateTokenGrant({
         <GrantForm data={vault.data} defaultName="에이전트" needsTotp={needsTotp} submitLabel="토큰 만들기" onSubmit={submit} onCancel={onCancel} />
       </div>
     </main>
+  );
+}
+
+function EditPolicy({ grant, needsTotp, onDone }: { grant: GrantView; needsTotp: boolean; onDone: () => void }) {
+  const [policy, setPolicy] = useState<GrantPolicy>(grant.policy);
+  const [password, setPassword] = useState("");
+  const [totp, setTotp] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/agents/${encodeURIComponent(grant.id)}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ policy, password, ...(needsTotp ? { totp } : {}) }),
+      });
+      const body = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) {
+        setError(grantError(body.error));
+        setPassword("");
+        return;
+      }
+      toast.success("규칙을 바꿨습니다. 다음 명령부터 적용됩니다.");
+      onDone();
+    } catch {
+      setError(grantError("network"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={save} className="flex flex-col gap-3 rounded-lg border p-3" aria-label="규칙 바꾸기">
+      <PolicyFields policy={policy} onChange={setPolicy} />
+      {policy.shell && !grant.policy.shell && (
+        <p className="text-xs text-muted-foreground">셸을 쓰려면 호스트의 authorized_keys 줄 앞을 restrict,pty로 바꿔야 합니다.</p>
+      )}
+      <label className="flex flex-col gap-1 text-sm">
+        계정 비밀번호
+        <input type="password" autoComplete="current-password" className="h-10 rounded-md border bg-transparent px-3" value={password} onChange={(e) => setPassword(e.target.value)} />
+      </label>
+      {needsTotp && (
+        <label className="flex flex-col gap-1 text-sm">
+          인증 앱 코드
+          <input inputMode="numeric" autoComplete="one-time-code" className="h-10 rounded-md border bg-transparent px-3" value={totp} onChange={(e) => setTotp(e.target.value)} />
+        </label>
+      )}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      <Button type="submit" size="sm" className="self-start" disabled={busy || !password}>
+        저장
+      </Button>
+    </form>
   );
 }

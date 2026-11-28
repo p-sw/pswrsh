@@ -14,6 +14,7 @@ export async function GET(request: NextRequest) {
     clientName: grant.clientName,
     kind: grant.clientId ? "oauth" : "token",
     hosts: grant.hosts,
+    policy: grant.policy,
     publicKey: grant.publicKey,
     createdAt: new Date(grant.createdAt).toISOString(),
     expiresAt: new Date(grant.expiresAt).toISOString(),
