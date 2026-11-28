@@ -15,6 +15,8 @@ export type PendingApproval = {
   command: string;
   rule: string | null;
   reason: string | null;
+  risk: number | null;
+  riskReason: string | null;
   createdAt: string;
   expiresAt: string;
 };
@@ -96,6 +98,15 @@ export function ApprovalCard({ approval, onDecide }: { approval: PendingApproval
         </pre>
       )}
       {approval.reason && <p className="text-sm">에이전트가 밝힌 이유: {approval.reason}</p>}
+      {approval.risk !== null ? (
+        <p className="text-sm" data-testid="approval-risk">
+          위험도 판정: 피해 가능성 {approval.risk}%{approval.riskReason ? ` · ${approval.riskReason}` : ""}
+        </p>
+      ) : approval.riskReason === "unavailable" ? (
+        <p className="text-sm" data-testid="approval-risk">
+          위험도 판정을 하지 못해 직접 묻습니다.
+        </p>
+      ) : null}
       <p className="text-xs text-muted-foreground">
         {approval.rule ? `규칙 "${approval.rule}"에 걸렸습니다. ` : ""}
         {minutesLeft(approval.expiresAt)}

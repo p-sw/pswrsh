@@ -14,6 +14,8 @@ export async function GET(request: NextRequest) {
     command: approval.command,
     rule: approval.rule,
     reason: approval.reason,
+    risk: approval.risk,
+    riskReason: approval.riskReason,
     createdAt: new Date(approval.createdAt).toISOString(),
     expiresAt: new Date(approval.expiresAt).toISOString(),
   }));

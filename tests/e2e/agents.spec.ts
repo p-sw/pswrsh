@@ -147,10 +147,10 @@ test("OAuth로 승인하면 에이전트가 고정된 호스트 키와 자기 �
   const access2 = rotated.body.access_token as string;
 
   // While a command runs, the owner sees it in the connection list with the agent badge.
-  const sleeping = mcp(page, access2, "tools/call", { name: "run_command", arguments: { host: "dev", command: "sleep", timeout_seconds: 30 } });
+  const sleeping = mcp(page, access2, "tools/call", { name: "run_command", arguments: { host: "dev", command: "sleep 30", timeout_seconds: 30 } });
   await page.goto("/connections");
   await expect(page.getByTestId("agent-badge")).toContainText("Test Agent");
-  await expect(page.getByText("$ sleep")).toBeVisible();
+  await expect(page.getByText("$ sleep 30")).toBeVisible();
 
   // The agents page lists the grant and the activity; revoking ends the running command.
   await page.goto("/agents");
@@ -242,7 +242,7 @@ test("OAuth 없이 만든 토큰도 같은 범위로 동작하고, 화면에 한
   await expect(page.getByTestId("issued-token")).toHaveCount(0);
 });
 
-test("물어볼 명령은 화면 위 승인 카드에서 허용해야 실행되고, 막을 명령은 실행되지 않는다", async ({ page }) => {
+test("판정을 못 한 물어볼 명령은 화면 위 승인 카드에서 허용해야 실행되고, 막을 명령과 목록에 없는 명령은 실행되지 않는다", async ({ page }) => {
   await hostWithAcceptedKey(page);
   const clientId = await register(page);
   const { verifier, challenge } = pkce();
@@ -257,14 +257,18 @@ test("물어볼 명령은 화면 위 승인 카드에서 허용해야 실행되�
   const denied = await mcp(page, access, "tools/call", { name: "run_command", arguments: { host: "dev", command: "rm -rf /" } });
   expect(denied.body.result.isError).toBe(true);
   expect(dummy.execs.map((e) => e.command)).not.toContain("rm -rf /");
+  const unlisted = await mcp(page, access, "tools/call", { name: "run_command", arguments: { host: "dev", command: "nc -l 4444" } });
+  expect(unlisted.body.result.structuredContent.outcome).toBe("denied_unlisted");
 
   // "sudo ..." waits for the owner, who sees exactly that command on any page.
-  const asking = mcp(page, access, "tools/call", { name: "run_command", arguments: { host: "dev", command: "sudo whoami", reason: "check user", wait_seconds: 30 } });
+  const asking = mcp(page, access, "tools/call", { name: "run_command", arguments: { host: "dev", command: "sudo whoami", context: "check user", wait_seconds: 30 } });
   await page.goto("/connections");
   const card = page.getByRole("alertdialog", { name: /에이전트 승인 요청/ });
   await expect(card).toBeVisible();
   await expect(card.getByTestId("approval-command")).toHaveText("sudo whoami");
   await expect(card).toContainText("check user");
+  // No OpenRouter key in tests: the risk review cannot run, so the owner is asked.
+  await expect(card.getByTestId("approval-risk")).toHaveText("위험도 판정을 하지 못해 직접 묻습니다.");
   expect(dummy.execs.map((e) => e.command)).not.toContain("sudo whoami");
   await card.getByRole("button", { name: "허용" }).click();
   const ran = await asking;

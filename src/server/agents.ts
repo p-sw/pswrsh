@@ -268,7 +268,7 @@ export function updateGrantPolicy(userId: number, grantId: string, policy: Grant
   const row = grantRow(grantId);
   if (!row || row.user_id !== userId || !rowActive(row)) return false;
   db().prepare("UPDATE agent_grants SET policy = ? WHERE id = ?").run(JSON.stringify(policy), grantId);
-  appendAudit(userId, { grantId, grantName: row.name, event: "policy_changed", outcome: policy.approval });
+  appendAudit(userId, { grantId, grantName: row.name, event: "policy_changed", outcome: `allow ${policy.allow.length}, ask ${policy.ask.length}, deny ${policy.deny.length}${policy.shell ? ", shell" : ""}` });
   return true;
 }
 

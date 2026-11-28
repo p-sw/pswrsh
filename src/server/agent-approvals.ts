@@ -1,5 +1,5 @@
-// Requests an agent made that wait for the owner: a command a rule flagged, every command
-// under "always", or opening a shell. Decided in the browser, read by the gateway.
+// Requests an agent made that wait for the owner: an ask-list command the risk review did not
+// clear, or opening a shell. Decided in the browser, read by the gateway.
 // Shared by the Next server and the gateway: relative .ts imports, no TypeScript-only syntax.
 import { randomUUID } from "node:crypto";
 import { redactCommand } from "./agents.ts";
@@ -22,6 +22,10 @@ export type Approval = {
   command: string;
   rule: string | null;
   reason: string | null;
+  /** The risk review's estimate (0-100), or null when it did not run. */
+  risk: number | null;
+  /** Its one-line explanation, or "unavailable" when it could not run. */
+  riskReason: string | null;
   shellId: string | null;
   /** run_command's stdin and timeout, kept with the command until it runs. */
   options: { stdin?: string; timeoutSeconds?: number } | null;
@@ -39,6 +43,8 @@ type Row = {
   command: string;
   rule: string | null;
   reason: string | null;
+  risk: number | null;
+  risk_reason: string | null;
   shell_id: string | null;
   options: string | null;
   created_at: number;
@@ -56,6 +62,8 @@ function toApproval(row: Row): Approval {
     command: row.command,
     rule: row.rule,
     reason: row.reason,
+    risk: row.risk ?? null,
+    riskReason: row.risk_reason ?? null,
     shellId: row.shell_id,
     options: row.options ? (JSON.parse(row.options) as Approval["options"]) : null,
     createdAt: row.created_at,
@@ -86,6 +94,8 @@ export function createApproval(input: {
   command: string;
   rule: string | null;
   reason: unknown;
+  risk?: number | null;
+  riskReason?: string | null;
   shellId?: string | null;
   options?: Approval["options"];
 }) {
@@ -94,8 +104,8 @@ export function createApproval(input: {
   const reason = typeof input.reason === "string" && input.reason.trim() ? input.reason.trim().slice(0, REASON_MAX) : null;
   db()
     .prepare(
-      `INSERT INTO agent_approvals (id, grant_id, user_id, kind, host, command, rule, reason, shell_id, options, created_at, expires_at, state)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+      `INSERT INTO agent_approvals (id, grant_id, user_id, kind, host, command, rule, reason, risk, risk_reason, shell_id, options, created_at, expires_at, state)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
     )
     .run(
       id,
@@ -106,6 +116,8 @@ export function createApproval(input: {
       input.command,
       input.rule,
       reason,
+      input.risk ?? null,
+      input.riskReason ?? null,
       input.shellId ?? null,
       input.options ? JSON.stringify(input.options) : null,
       at,

@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { generateSshKey } from "@/lib/ssh-key";
-import { defaultPolicy, type ApprovalMode, type GrantPolicy } from "@/server/agent-policy.ts";
+import { defaultPolicy, type GrantPolicy } from "@/server/agent-policy.ts";
 import { knownHostKey, type VaultData } from "@/lib/vault";
 
 export type GrantHostInput = {
@@ -254,81 +254,64 @@ export function authorizedKeysLine(publicKey: string, shell = false) {
   return `${shell ? "restrict,pty" : "restrict"} ${publicKey}`;
 }
 
-const APPROVAL_CHOICES: { value: ApprovalMode; label: string; detail: string }[] = [
-  { value: "matched", label: "규칙에 걸리면 묻기", detail: "아래 '물어볼 명령'에 맞는 명령과 셸 열기는 승인을 받은 뒤 실행합니다." },
-  { value: "always", label: "항상 묻기", detail: "모든 명령과 셸 입력을 하나씩 승인합니다. 가장 엄격합니다." },
-  { value: "none", label: "묻지 않기", detail: "막을 명령만 거절하고 나머지는 바로 실행합니다." },
-];
-
 const toLines = (rules: string[]) => rules.join("\n");
 const fromLines = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean);
 
-/** Approval mode, shell, and the deny / ask rules of a grant. */
+type ListKey = "allow" | "ask" | "deny";
+
+const LISTS: { key: ListKey; label: string; detail: string }[] = [
+  { key: "allow", label: "허용할 명령", detail: "묻지 않고 바로 실행합니다. 위험도 판정도 거치지 않으니 읽기만 하는 명령만 두세요. 파일에 쓰는 >, >>가 붙으면 물어볼 명령처럼 다룹니다." },
+  {
+    key: "ask",
+    label: "물어볼 명령",
+    detail: "위험도 판정 모델이 피해 가능성을 매깁니다. 80% 이상이면 거부, 50% 이상이면 승인을 묻고, 그 밑이면 실행합니다. 판정을 못 하면(키 없음, 연결 실패) 항상 묻습니다.",
+  },
+  { key: "deny", label: "막을 명령", detail: "어느 목록보다 먼저 보고, 맞으면 실행하지 않습니다." },
+];
+
+/** Shell, and the allow / ask / deny lists of a grant. Anything on no list is refused. */
 export function PolicyFields({ policy, onChange }: { policy: GrantPolicy; onChange: (policy: GrantPolicy) => void }) {
   const [editing, setEditing] = useState(false);
-  const [deny, setDeny] = useState(() => toLines(policy.deny));
-  const [ask, setAsk] = useState(() => toLines(policy.ask));
+  const [texts, setTexts] = useState<Record<ListKey, string>>(() => ({ allow: toLines(policy.allow), ask: toLines(policy.ask), deny: toLines(policy.deny) }));
   return (
     <fieldset className="flex flex-col gap-3">
-      <legend className="mb-1 text-sm font-medium">승인</legend>
-      <div role="radiogroup" aria-label="승인 방식" className="flex flex-col gap-2">
-        {APPROVAL_CHOICES.map((choice) => (
-          <label key={choice.value} className="flex cursor-pointer items-start gap-3 rounded-lg border p-3">
-            <input
-              type="radio"
-              name="approval"
-              className="mt-1 size-4"
-              checked={policy.approval === choice.value}
-              onChange={() => onChange({ ...policy, approval: choice.value })}
-            />
-            <span>
-              <span className="block text-sm font-medium">{choice.label}</span>
-              <span className="block text-xs text-muted-foreground">{choice.detail}</span>
-            </span>
-          </label>
-        ))}
-      </div>
+      <legend className="mb-1 text-sm font-medium">명령 규칙</legend>
+      <p className="text-xs text-muted-foreground">
+        목록에 없는 명령은 실행하지 않습니다. 명령줄을 ; && | $( ) 등으로 나눈 각 명령이 모두 허용할 명령이면 바로 실행하고, 하나라도 물어볼 명령이면 위험도 판정을 거칩니다.
+      </p>
       <label className="flex cursor-pointer items-start gap-3 rounded-lg border p-3">
         <input type="checkbox" className="mt-1 size-4" checked={policy.shell} onChange={(event) => onChange({ ...policy, shell: event.target.checked })} />
         <span>
           <span className="block text-sm font-medium">대화형 셸 허용</span>
           <span className="block text-xs text-muted-foreground">
-            터미널이 필요한 프로그램용입니다. 셸을 열 때마다 승인을 받습니다(묻지 않기 제외). authorized_keys 줄에 pty가 붙습니다.
+            터미널이 필요한 프로그램용입니다. 셸을 열 때마다 승인을 받고, 입력하는 줄도 같은 규칙으로 봅니다. authorized_keys 줄에 pty가 붙습니다.
           </span>
         </span>
       </label>
       <Button type="button" variant="ghost" size="sm" className="self-start" onClick={() => setEditing(!editing)}>
-        {editing ? "규칙 숨기기" : `규칙 보기 (막을 명령 ${policy.deny.length}개, 물어볼 명령 ${policy.ask.length}개)`}
+        {editing ? "규칙 숨기기" : `규칙 보기 (명령 ${policy.allow.length + policy.ask.length + policy.deny.length}개)`}
       </Button>
       {editing && (
         <div className="flex flex-col gap-3">
           <p className="text-xs text-muted-foreground">
-            한 줄에 하나. <code className="font-mono">*</code>는 아무 글자나 뜻합니다. 명령줄을 ; && | 등으로 나눈 각 명령에 맞춰 봅니다. 셸 문법은 우회할 방법이 많으므로, 규칙은 실수를 줄이는 장치이고 진짜 경계는 대상 서버의 계정 권한입니다.
+            한 줄에 하나. <code className="font-mono">*</code>는 아무 글자나 뜻합니다. 셸 문법은 우회할 방법이 많으므로, 규칙은 실수를 줄이는 장치이고 진짜 경계는 대상 서버의 계정 권한입니다.
           </p>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="policy-deny">막을 명령</Label>
-            <textarea
-              id="policy-deny"
-              className="min-h-28 rounded-md border bg-transparent p-2 font-mono text-xs"
-              value={deny}
-              onChange={(event) => {
-                setDeny(event.target.value);
-                onChange({ ...policy, deny: fromLines(event.target.value) });
-              }}
-            />
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="policy-ask">물어볼 명령</Label>
-            <textarea
-              id="policy-ask"
-              className="min-h-28 rounded-md border bg-transparent p-2 font-mono text-xs"
-              value={ask}
-              onChange={(event) => {
-                setAsk(event.target.value);
-                onChange({ ...policy, ask: fromLines(event.target.value) });
-              }}
-            />
-          </div>
+          {LISTS.map((list) => (
+            <div key={list.key} className="flex flex-col gap-1">
+              <Label htmlFor={`policy-${list.key}`}>{list.label}</Label>
+              <p className="text-xs text-muted-foreground">{list.detail}</p>
+              <textarea
+                id={`policy-${list.key}`}
+                className="min-h-28 rounded-md border bg-transparent p-2 font-mono text-xs"
+                value={texts[list.key]}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setTexts((current) => ({ ...current, [list.key]: value }));
+                  onChange({ ...policy, [list.key]: fromLines(value) });
+                }}
+              />
+            </div>
+          ))}
         </div>
       )}
     </fieldset>

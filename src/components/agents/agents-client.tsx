@@ -55,13 +55,12 @@ const OUTCOMES: Record<string, string> = {
   denied_host: "허용 안 된 호스트",
   denied_busy: "동시 실행 한도",
   denied_limit: "연결 한도",
-  denied_policy: "규칙으로 거절",
+  denied_policy: "막을 명령으로 거절",
+  denied_unlisted: "목록에 없어 거절",
+  denied_risk: "위험도 판정으로 거절",
   command: "명령",
   shell: "셸",
   input: "셸 입력",
-  matched: "규칙에 걸리면 묻기",
-  always: "항상 묻기",
-  none: "묻지 않기",
   oauth: "OAuth",
   token: "토큰",
   user: "직접 해제",
@@ -72,6 +71,15 @@ const OUTCOMES: Record<string, string> = {
   password_changed: "비밀번호 변경",
   password_reset: "비밀번호 재설정",
 };
+
+/** Risk review outcomes read "allow 12%", "ask 63%", "deny 91%" or "unavailable: timeout". */
+function outcomeText(outcome: string) {
+  if (OUTCOMES[outcome]) return OUTCOMES[outcome];
+  const risk = /^(allow|ask|deny) (\d+)%$/.exec(outcome);
+  if (risk) return `${{ allow: "실행", ask: "승인 묻기", deny: "거부" }[risk[1] as "allow" | "ask" | "deny"]} (피해 가능성 ${risk[2]}%)`;
+  if (outcome.startsWith("unavailable")) return "판정 못 함, 승인 묻기";
+  return outcome;
+}
 
 function when(iso: string | null) {
   if (!iso) return "";
@@ -94,6 +102,7 @@ function describe(entry: AuditView) {
   if (entry.event === "policy_changed") return "규칙 변경";
   if (entry.event === "open_shell") return "셸 열기";
   if (entry.event === "shell_closed") return "셸 닫힘";
+  if (entry.event === "risk_review") return `위험도 판정: ${entry.command ?? ""}`;
   const prefix: Record<string, string> = {
     approval_requested: "승인 요청: ",
     approval_granted: "허용: ",
@@ -275,7 +284,7 @@ export function AgentsClient() {
                   <span className="text-xs text-muted-foreground">
                     {when(entry.at)} · {entry.grantName ?? ""}
                     {entry.host ? ` · ${entry.host}` : ""}
-                    {entry.outcome ? ` · ${OUTCOMES[entry.outcome] ?? entry.outcome}` : ""}
+                    {entry.outcome ? ` · ${outcomeText(entry.outcome)}` : ""}
                     {entry.exitCode !== null ? ` · 종료 코드 ${entry.exitCode}` : ""}
                   </span>
                 </li>
@@ -289,8 +298,6 @@ export function AgentsClient() {
     </div>
   );
 }
-
-const APPROVAL_LABEL: Record<GrantPolicy["approval"], string> = { matched: "규칙에 걸리면 묻기", always: "항상 묻기", none: "묻지 않기" };
 
 function GrantItem({ grant, needsTotp, onRevoke, onChanged }: { grant: GrantView; needsTotp: boolean; onRevoke: () => void; onChanged: () => void }) {
   const [showKey, setShowKey] = useState(false);
@@ -309,7 +316,7 @@ function GrantItem({ grant, needsTotp, onRevoke, onChanged }: { grant: GrantView
           </p>
           <p className="text-sm text-muted-foreground">{grant.hosts.map((host) => host.name).join(", ")}</p>
           <p className="text-xs text-muted-foreground" data-testid="grant-policy">
-            {APPROVAL_LABEL[grant.policy.approval]}
+            허용 {grant.policy.allow.length} · 물어볼 {grant.policy.ask.length} · 막을 {grant.policy.deny.length}
             {grant.policy.shell ? " · 대화형 셸 허용" : ""}
           </p>
         </div>

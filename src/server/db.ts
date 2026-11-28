@@ -177,6 +177,10 @@ const USER_COLUMNS: [string, string][] = [
 
 /** Columns added to agent_grants after it shipped. */
 const GRANT_COLUMNS: [string, string][] = [["policy", "TEXT"]];
+const APPROVAL_COLUMNS: [string, string][] = [
+  ["risk", "INTEGER"],
+  ["risk_reason", "TEXT"],
+];
 
 function addColumns(database: DatabaseSync, table: string, columns: [string, string][]) {
   const existing = new Set(
@@ -190,6 +194,7 @@ function addColumns(database: DatabaseSync, table: string, columns: [string, str
 function migrate(database: DatabaseSync) {
   addColumns(database, "users", USER_COLUMNS);
   addColumns(database, "agent_grants", GRANT_COLUMNS);
+  addColumns(database, "agent_approvals", APPROVAL_COLUMNS);
 }
 
 const globalForDb = globalThis as typeof globalThis & { __pswrshDb?: DatabaseSync };
