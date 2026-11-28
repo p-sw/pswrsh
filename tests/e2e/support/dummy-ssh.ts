@@ -179,7 +179,7 @@ export class DummySsh {
       });
       return;
     }
-    if (command === "sleep") return;
+    if (command === "sleep" || command.startsWith("sleep ")) return;
     if (command === "flood") {
       stream.write(Buffer.alloc(2 * 1024 * 1024, 0x61));
       return close(0);

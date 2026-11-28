@@ -14,6 +14,7 @@ import {
   redirectAllowed,
   type OAuthClient,
 } from "./agents.ts";
+import { parsePolicy } from "./agent-policy.ts";
 import { confirmPassword, secondFactorsOf } from "./login.ts";
 import { MCP_RESOURCES } from "./origins.ts";
 import { verifyTotpForUser } from "./totp.ts";
@@ -58,7 +59,7 @@ export function redirectWith(redirectUri: string, values: Record<string, string 
 
 type StepUp = "ok" | "bad_password" | "too_many_attempts" | "totp_required" | "code_invalid";
 
-async function stepUp(userId: number, body: Record<string, unknown>, ip: string): Promise<StepUp> {
+export async function stepUp(userId: number, body: Record<string, unknown>, ip: string): Promise<StepUp> {
   const password = await confirmPassword(userId, body.password, ip);
   if (password !== "ok") return password;
   if (secondFactorsOf(userId).includes("totp")) {
@@ -73,11 +74,13 @@ function grantInput(body: Record<string, unknown>) {
   const days = parseGrantDays(body.days);
   const hosts = parseGrantHosts(body.hosts);
   const key = parseGrantKey(body.publicKey, body.privateKey);
+  const policy = parsePolicy(body.policy);
   if (!name) return { error: "bad_name" } as const;
+  if (!policy) return { error: "bad_policy" } as const;
   if (days === null) return { error: "bad_days" } as const;
   if (!hosts) return { error: "bad_hosts" } as const;
   if (!key) return { error: "bad_key" } as const;
-  return { name, days, hosts, key };
+  return { name, days, hosts, key, policy };
 }
 
 export type ApproveResult = { status: number; body: Record<string, unknown> };
@@ -97,6 +100,7 @@ export async function approveAuthorization(userId: number, body: Record<string, 
     clientId: request.client.id,
     clientName: request.client.name,
     hosts: input.hosts,
+    policy: input.policy,
     publicKey: input.key.publicKey,
     privateKey: input.key.privateKey,
     days: input.days,
@@ -125,6 +129,7 @@ export async function approvePersonalToken(userId: number, body: Record<string, 
     clientId: null,
     clientName: null,
     hosts: input.hosts,
+    policy: input.policy,
     publicKey: input.key.publicKey,
     privateKey: input.key.privateKey,
     days: input.days,

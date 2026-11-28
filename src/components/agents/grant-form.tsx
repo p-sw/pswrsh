@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { generateSshKey } from "@/lib/ssh-key";
+import { defaultPolicy, type GrantPolicy } from "@/server/agent-policy.ts";
 import { knownHostKey, type VaultData } from "@/lib/vault";
 
 export type GrantHostInput = {
@@ -24,6 +25,7 @@ export type GrantRequest = {
   name: string;
   days: number;
   hosts: GrantHostInput[];
+  policy: GrantPolicy;
   publicKey: string;
   privateKey: string;
   password: string;
@@ -39,6 +41,7 @@ export const GRANT_ERRORS: Record<string, string> = {
   bad_days: "기간은 1~90일입니다.",
   bad_hosts: "호스트를 하나 이상 고르세요. 호스트 이름은 서로 달라야 합니다.",
   bad_key: "에이전트 키를 만들지 못했습니다.",
+  bad_policy: "규칙이 올바르지 않습니다. 한 줄에 하나, 200자 이하, 100개까지입니다.",
   unknown_client: "알 수 없는 에이전트입니다. 에이전트에서 다시 연결하세요.",
   bad_redirect_uri: "에이전트가 등록하지 않은 주소로 돌아가려고 합니다.",
   invalid_request: "에이전트의 요청이 올바르지 않습니다.",
@@ -69,6 +72,7 @@ export function GrantForm({ data, defaultName, needsTotp, submitLabel, onSubmit,
   const [name, setName] = useState(defaultName);
   const [days, setDays] = useState(30);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [policy, setPolicy] = useState<GrantPolicy>(defaultPolicy);
   const [password, setPassword] = useState("");
   const [totp, setTotp] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -117,6 +121,7 @@ export function GrantForm({ data, defaultName, needsTotp, submitLabel, onSubmit,
           algorithm: known!.algorithm,
           fingerprint: known!.fingerprint,
         })),
+        policy,
         publicKey: key.publicKey,
         privateKey: key.privateKey,
         password,
@@ -190,6 +195,8 @@ export function GrantForm({ data, defaultName, needsTotp, submitLabel, onSubmit,
         <p className="text-xs text-muted-foreground">14일 동안 쓰지 않아도 끝납니다.</p>
       </fieldset>
 
+      <PolicyFields policy={policy} onChange={setPolicy} />
+
       <div className="flex flex-col gap-2 rounded-lg border p-3 text-sm text-muted-foreground">
         <p>
           이 에이전트용 SSH 키를 이 브라우저에서 새로 만듭니다. 볼트의 키와 비밀번호는 보내지 않습니다. 승인한 뒤 보이는 한 줄을 각 호스트의{" "}
@@ -242,7 +249,71 @@ export function GrantForm({ data, defaultName, needsTotp, submitLabel, onSubmit,
   );
 }
 
-/** The authorized_keys line for a grant: no forwarding, no PTY, no agent forwarding. */
-export function authorizedKeysLine(publicKey: string) {
-  return `restrict ${publicKey}`;
+/** The authorized_keys line for a grant: no forwarding, no agent forwarding, and no PTY unless shells are allowed. */
+export function authorizedKeysLine(publicKey: string, shell = false) {
+  return `${shell ? "restrict,pty" : "restrict"} ${publicKey}`;
+}
+
+const toLines = (rules: string[]) => rules.join("\n");
+const fromLines = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean);
+
+type ListKey = "allow" | "ask" | "deny";
+
+const LISTS: { key: ListKey; label: string; detail: string }[] = [
+  { key: "allow", label: "허용할 명령", detail: "묻지 않고 바로 실행합니다. 위험도 판정도 거치지 않으니 읽기만 하는 명령만 두세요. 파일에 쓰는 >, >>가 붙으면 물어볼 명령처럼 다룹니다." },
+  {
+    key: "ask",
+    label: "물어볼 명령",
+    detail: "위험도 판정 모델이 피해 가능성을 매깁니다. 80% 이상이면 거부, 50% 이상이면 승인을 묻고, 그 밑이면 실행합니다. 판정을 못 하면(키 없음, 연결 실패) 항상 묻습니다.",
+  },
+  { key: "deny", label: "막을 명령", detail: "어느 목록보다 먼저 보고, 맞으면 실행하지 않습니다." },
+];
+
+/** Shell, and the allow / ask / deny lists of a grant. Anything on no list is refused. */
+export function PolicyFields({ policy, onChange }: { policy: GrantPolicy; onChange: (policy: GrantPolicy) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [texts, setTexts] = useState<Record<ListKey, string>>(() => ({ allow: toLines(policy.allow), ask: toLines(policy.ask), deny: toLines(policy.deny) }));
+  return (
+    <fieldset className="flex flex-col gap-3">
+      <legend className="mb-1 text-sm font-medium">명령 규칙</legend>
+      <p className="text-xs text-muted-foreground">
+        목록에 없는 명령은 실행하지 않습니다. 명령줄을 ; && | $( ) 등으로 나눈 각 명령이 모두 허용할 명령이면 바로 실행하고, 하나라도 물어볼 명령이면 위험도 판정을 거칩니다.
+      </p>
+      <label className="flex cursor-pointer items-start gap-3 rounded-lg border p-3">
+        <input type="checkbox" className="mt-1 size-4" checked={policy.shell} onChange={(event) => onChange({ ...policy, shell: event.target.checked })} />
+        <span>
+          <span className="block text-sm font-medium">대화형 셸 허용</span>
+          <span className="block text-xs text-muted-foreground">
+            터미널이 필요한 프로그램용입니다. 셸을 열 때마다 승인을 받고, 입력하는 줄도 같은 규칙으로 봅니다. authorized_keys 줄에 pty가 붙습니다.
+          </span>
+        </span>
+      </label>
+      <Button type="button" variant="ghost" size="sm" className="self-start" onClick={() => setEditing(!editing)}>
+        {editing ? "규칙 숨기기" : `규칙 보기 (명령 ${policy.allow.length + policy.ask.length + policy.deny.length}개)`}
+      </Button>
+      {editing && (
+        <div className="flex flex-col gap-3">
+          <p className="text-xs text-muted-foreground">
+            한 줄에 하나. <code className="font-mono">*</code>는 아무 글자나 뜻합니다. 셸 문법은 우회할 방법이 많으므로, 규칙은 실수를 줄이는 장치이고 진짜 경계는 대상 서버의 계정 권한입니다.
+          </p>
+          {LISTS.map((list) => (
+            <div key={list.key} className="flex flex-col gap-1">
+              <Label htmlFor={`policy-${list.key}`}>{list.label}</Label>
+              <p className="text-xs text-muted-foreground">{list.detail}</p>
+              <textarea
+                id={`policy-${list.key}`}
+                className="min-h-28 rounded-md border bg-transparent p-2 font-mono text-xs"
+                value={texts[list.key]}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setTexts((current) => ({ ...current, [list.key]: value }));
+                  onChange({ ...policy, [list.key]: fromLines(value) });
+                }}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+    </fieldset>
+  );
 }
