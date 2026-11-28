@@ -6,6 +6,7 @@
     "dev": "node scripts/run.mjs dev",
     "build": "next build",
     "start": "node scripts/run.mjs start",
+    "test:node": "node --disable-warning=ExperimentalWarning --import ./tests/node/alias.mjs --test 'tests/node/*.test.mts'",
     "test:e2e": "playwright test"
   },
   "dependencies": {
